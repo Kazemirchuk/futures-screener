@@ -1,0 +1,90 @@
+import ccxt
+import time
+import requests
+import pandas as pd
+from datetime import datetime
+
+TELEGRAM_TOKEN = "19148757270:AAEFRHZ4rwnaft7MkZFnTinOVdz39tTpohE"
+CHAT_ID = "6692671628"
+
+GATE_API_KEY = "eb50df6852a872772e23323368ad674f"
+GATE_SECRET = "2f57f357a2e257d74a0fa4ddcda1658fc294cabe2d8a9b626235d68ea7e84f44"
+
+TIMEFRAME = "15m"
+VOLUME_MULTIPLIER = 2.5
+LOOKBACK_BREAK = 16
+EMA_PERIOD = 50
+CHECK_INTERVAL = 90
+
+exchange = ccxt.gateio({
+    "apiKey": GATE_API_KEY,
+    "secret": GATE_SECRET,
+    "enableRateLimit": True,
+    "options": {"defaultType": "swap"}
+})
+
+last_signals = {}
+
+def send_telegram(text):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    payload = {"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}
+    try:
+        requests.post(url, json=payload, timeout=10)
+    except Exception as e:
+        print("Telegram error:", e)
+
+def get_symbols():
+    markets = exchange.load_markets()
+    symbols = []
+    for symbol, market in markets.items():
+        if (market.get("swap") and market.get("quote") == "USDT" and market.get("active")
+            and "BTC/USDT" not in symbol and "ETH/USDT" not in symbol):
+            symbols.append(symbol)
+    return symbols
+
+def check_symbol(symbol):
+    try:
+        ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=60)
+        if len(ohlcv) < 55:
+            return None
+        df = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
+        df["ema"] = df["close"].ewm(span=EMA_PERIOD, adjust=False).mean()
+        df["vol_sma"] = df["volume"].rolling(20).mean()
+        last = df.iloc[-1]
+        vol_condition = last["volume"] >= last["vol_sma"] * VOLUME_MULTIPLIER
+        high_break = last["close"] > df["high"].iloc[-LOOKBACK_BREAK-1:-1].max()
+        low_break = last["close"] < df["low"].iloc[-LOOKBACK_BREAK-1:-1].min()
+        if vol_condition and high_break and last["close"] > last["ema"]:
+            return "LONG"
+        if vol_condition and low_break and last["close"] < last["ema"]:
+            return "SHORT"
+        return None
+    except Exception as e:
+        print(f"Error {symbol}: {e}")
+        return None
+
+def main():
+    send_telegram("✅ Бот запущений\nСтратегія: Volume Breakout + EMA50\nБіржа: Gate.io Futures\nБез BTC і ETH")
+    symbols = get_symbols()
+    print(f"Знайдено {len(symbols)} пар")
+    while True:
+        try:
+            for symbol in symbols:
+                signal = check_symbol(symbol)
+                if signal:
+                    key = f"{symbol}_{signal}"
+                    now = time.time()
+                    if key not in last_signals or now - last_signals[key] > 7200:
+                        last_signals[key] = now
+                        price = exchange.fetch_ticker(symbol)["last"]
+                        msg = f"<b>{signal}</b> {symbol}\nЦіна: {price}\nТаймфрейм: 15m"
+                        send_telegram(msg)
+                        print(msg)
+            print(f"{datetime.now().strftime('%H:%M:%S')} — цикл завершено")
+            time.sleep(CHECK_INTERVAL)
+        except Exception as e:
+            print("Main error:", e)
+            time.sleep(30)
+
+if __name__ == "__main__":
+    main()
