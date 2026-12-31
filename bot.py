@@ -15,6 +15,8 @@ EMA_PERIOD = 50
 CHECK_INTERVAL = 90
 
 exchange = ccxt.gate({
+    "apiKey": os.environ.get("GATE_API_KEY"),
+    "secret": os.environ.get("GATE_SECRET"),
     "enableRateLimit": True,
     "options": {"defaultType": "swap"}
 })
@@ -29,7 +31,7 @@ def send_telegram(text):
         if not response.ok:
             print("Telegram error:", response.status_code, response.text)
     except Exception as e:
-        print("Telegram error:", type(e).__name__)
+        print("Telegram error:", e)
 
 def get_symbols():
     markets = exchange.load_markets()
@@ -62,7 +64,7 @@ def check_symbol(symbol):
         return None
 
 def main():
-    missing = [name for name in ("TELEGRAM_TOKEN", "CHAT_ID") if not os.environ.get(name)]
+    missing = [name for name in ("TELEGRAM_TOKEN", "CHAT_ID", "GATE_API_KEY", "GATE_SECRET") if not os.environ.get(name)]
     if missing:
         raise SystemExit(f"Missing environment variables: {', '.join(missing)}")
     send_telegram("✅ Бот запущений\nСтратегія: Volume Breakout + EMA50\nБіржа: Gate.io Futures\nБез BTC і ETH")
@@ -75,13 +77,14 @@ def main():
                 if signal:
                     key = f"{symbol}_{signal}"
                     now = time.time()
-                    if key not in last_signals or now - last_signals[key] > 7200:
+                    if key not in last_signals or now - last_signals[key] > 3600:
                         last_signals[key] = now
-                        price = exchange.fetch_ticker(symbol)["last"]
-                        msg = f"<b>{signal}</b> {symbol}\nЦіна: {price}\nТаймфрейм: 15m"
+                        emoji = "🟢" if signal == "LONG" else "🔴"
+                        msg = f"{emoji} <b>{signal}</b>\n{symbol}\nТаймфрейм: {TIMEFRAME}"
                         send_telegram(msg)
                         print(msg)
-            print(f"{datetime.now().strftime('%H:%M:%S')} — цикл завершено")
+                time.sleep(0.3)
+            print(f"Цикл завершено. Чекаю {CHECK_INTERVAL} сек...")
             time.sleep(CHECK_INTERVAL)
         except Exception as e:
             print("Main error:", e)
