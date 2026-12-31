@@ -14,7 +14,8 @@ LOOKBACK_BREAK = 16
 EMA_PERIOD = 50
 CHECK_INTERVAL = 90
 LEVERAGE = 15
-POSITION_SIZE_USD = 20  # фіксовано $20 на угоду
+POSITION_SIZE_USD = 20
+VIRTUAL_BALANCE = 100
 
 exchange = ccxt.gate({
     "apiKey": GATE_API_KEY,
@@ -24,6 +25,7 @@ exchange = ccxt.gate({
 })
 
 open_positions = {}
+virtual_balance = VIRTUAL_BALANCE
 
 def send_telegram(text):
     try:
@@ -44,6 +46,7 @@ def get_symbols():
     return symbols
 
 def check_and_trade(symbol):
+    global virtual_balance
     try:
         ohlcv = exchange.fetch_ohlcv(symbol, TIMEFRAME, limit=60)
         if len(ohlcv) < 55:
@@ -78,36 +81,39 @@ def check_and_trade(symbol):
                 if pos["side"] == "SHORT":
                     price_change = -price_change
                 pnl_usd = price_change * POSITION_SIZE_USD * LEVERAGE
+                virtual_balance += pnl_usd
                 emoji = "🟢" if pnl_usd > 0 else "🔴"
                 send_telegram(
                     f"{emoji} <b>ВИХІД {pos['side']}</b>\n"
                     f"{symbol}\n"
-                    f"Вхід: {pos['entry']:.6f}\n"
-                    f"Вихід: {price:.6f}\n"
-                    f"Причина: {close_reason}\n"
-                    f"Результат: <b>{pnl_usd:+.2f} $</b>"
+                    f"Вхід: {pos['entry']:.6f} → Вихід: {price:.6f}\n"
+                    f"Результат: <b>{pnl_usd:+.2f} $</b>\n"
+                    f"Баланс: ${virtual_balance:.2f}"
                 )
                 del open_positions[symbol]
 
-        # Вхід
-        if signal and symbol not in open_positions:
+        # Вхід (тільки якщо є вільні $20)
+        if signal and symbol not in open_positions and virtual_balance >= POSITION_SIZE_USD:
             open_positions[symbol] = {"side": signal, "entry": price}
             emoji = "🟢" if signal == "LONG" else "🔴"
             send_telegram(
                 f"{emoji} <b>ВХІД {signal}</b>\n"
                 f"{symbol}\n"
                 f"Ціна: {price:.6f}\n"
-                f"Сума: ${POSITION_SIZE_USD} | Плече: {LEVERAGE}x"
+                f"Сума: ${POSITION_SIZE_USD} | Плече: {LEVERAGE}x\n"
+                f"Вільний баланс: ${virtual_balance:.2f}"
             )
 
     except Exception as e:
         print(f"Error {symbol}: {e}")
 
 def main():
+    global virtual_balance
+    virtual_balance = VIRTUAL_BALANCE
     send_telegram(
         "✅ Бот запущений (умовна торгівля)\n"
-        f"Сума на угоду: ${POSITION_SIZE_USD}\n"
-        f"Плече: {LEVERAGE}x"
+        f"Депозит: ${VIRTUAL_BALANCE}\n"
+        f"На угоду: ${POSITION_SIZE_USD} | Плече: {LEVERAGE}x"
     )
     symbols = get_symbols()
     print(f"Пар: {len(symbols)}")
