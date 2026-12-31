@@ -1,12 +1,13 @@
-import os
 import ccxt
 import time
 import requests
 import pandas as pd
 from datetime import datetime
 
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
-CHAT_ID = os.environ.get("CHAT_ID")
+TELEGRAM_TOKEN = "19148757270:AAEFRHZ4rwnaft7MkZFnTinOVdz39tTpohE"
+CHAT_ID = "6692671628"
+GATE_API_KEY = "eb50df6852a872772e23323368ad674f"
+GATE_SECRET = "2f57f357a2e257d74a0fa4ddcda1658fc294cabe2d8a9b626235d68ea7e84f44"
 
 TIMEFRAME = "15m"
 VOLUME_MULTIPLIER = 2.5
@@ -15,8 +16,8 @@ EMA_PERIOD = 50
 CHECK_INTERVAL = 90
 
 exchange = ccxt.gate({
-    "apiKey": os.environ.get("GATE_API_KEY"),
-    "secret": os.environ.get("GATE_SECRET"),
+    "apiKey": GATE_API_KEY,
+    "secret": GATE_SECRET,
     "enableRateLimit": True,
     "options": {"defaultType": "swap"}
 })
@@ -64,9 +65,6 @@ def check_symbol(symbol):
         return None
 
 def main():
-    missing = [name for name in ("TELEGRAM_TOKEN", "CHAT_ID", "GATE_API_KEY", "GATE_SECRET") if not os.environ.get(name)]
-    if missing:
-        raise SystemExit(f"Missing environment variables: {', '.join(missing)}")
     send_telegram("✅ Бот запущений\nСтратегія: Volume Breakout + EMA50\nБіржа: Gate.io Futures\nБез BTC і ETH")
     symbols = get_symbols()
     print(f"Знайдено {len(symbols)} пар")
