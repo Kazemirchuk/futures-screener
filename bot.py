@@ -2,7 +2,6 @@ import ccxt
 import time
 import requests
 import pandas as pd
-from datetime import datetime
 
 TELEGRAM_TOKEN = "9213229608:AAGJ45vG6Leqp581qoSUFBRvWTSb3AGbqOo"
 CHAT_ID = "6692671628"
@@ -14,6 +13,7 @@ VOLUME_MULTIPLIER = 2.5
 LOOKBACK_BREAK = 16
 EMA_PERIOD = 50
 CHECK_INTERVAL = 90
+LEVERAGE = 15
 
 exchange = ccxt.gate({
     "apiKey": GATE_API_KEY,
@@ -22,67 +22,113 @@ exchange = ccxt.gate({
     "options": {"defaultType": "swap"}
 })
 
-last_signals = {}
+open_positions = {}
 
 def send_telegram(text):
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    payload = {"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}
     try:
-        response = requests.post(url, json=payload, timeout=10)
-        if not response.ok:
-            print("Telegram error:", response.status_code, response.text)
+        requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+            json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"},
+            timeout=10
+        )
     except Exception as e:
-        print("Telegram error:", e)
+        print("TG error:", e)
+
+def set_leverage(symbol):
+    try:
+        exchange.set_leverage(LEVERAGE, symbol)
+    except:
+        pass
+
+def get_balance():
+    try:
+        bal = exchange.fetch_balance()
+        return float(bal["USDT"]["free"])
+    except:
+        return 100
+
+def calc_size(price):
+    balance = get_balance()
+    notional = min(balance * 0.25 * LEVERAGE, 400)
+    return round(notional / price, 4)
+
+def open_position(symbol, side, price):
+    try:
+        set_leverage(symbol)
+        size = calc_size(price)
+        order_side = "buy" if side == "LONG" else "sell"
+        exchange.create_market_order(symbol, order_side, size)
+        open_positions[symbol] = {"side": side, "entry": price, "size": size}
+        emoji = "🟢" if side == "LONG" else "🔴"
+        send_telegram(f"{emoji} <b>ВХІД {side}</b>\n{symbol}\nЦіна: {price}\nРозмір: {size}")
+    except Exception as e:
+        send_telegram(f"❌ Помилка входу {symbol}: {str(e)[:100]}")
+
+def close_position(symbol, reason=""):
+    if symbol not in open_positions:
+        return
+    pos = open_positions[symbol]
+    try:
+        close_side = "sell" if pos["side"] == "LONG" else "buy"
+        exchange.create_market_order(symbol, close_side, pos["size"])
+        send_telegram(f"⚪ <b>ВИХІД</b>\n{symbol}\nПричина: {reason}")
+        del open_positions[symbol]
+    except Exception as e:
+        send_telegram(f"❌ Помилка виходу {symbol}: {str(e)[:100]}")
 
 def get_symbols():
     markets = exchange.load_markets()
     symbols = []
-    for symbol, market in markets.items():
-        if (market.get("swap") and market.get("quote") == "USDT" and market.get("active")
-            and "BTC/USDT" not in symbol and "ETH/USDT" not in symbol):
-            symbols.append(symbol)
+    for s, m in markets.items():
+        if m.get("swap") and m.get("quote") == "USDT" and m.get("active") and "BTC" not in s and "ETH" not in s:
+            symbols.append(s)
     return symbols
 
-def check_symbol(symbol):
+def check_and_trade(symbol):
     try:
-        ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=60)
+        ohlcv = exchange.fetch_ohlcv(symbol, TIMEFRAME, limit=60)
         if len(ohlcv) < 55:
-            return None
-        df = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-        df["ema"] = df["close"].ewm(span=EMA_PERIOD, adjust=False).mean()
-        df["vol_sma"] = df["volume"].rolling(20).mean()
+            return
+        df = pd.DataFrame(ohlcv, columns=["t","o","h","l","c","v"])
+        df["ema"] = df["c"].ewm(span=EMA_PERIOD, adjust=False).mean()
+        df["vol_sma"] = df["v"].rolling(20).mean()
         last = df.iloc[-1]
-        vol_condition = last["volume"] >= last["vol_sma"] * VOLUME_MULTIPLIER
-        high_break = last["close"] > df["high"].iloc[-LOOKBACK_BREAK-1:-1].max()
-        low_break = last["close"] < df["low"].iloc[-LOOKBACK_BREAK-1:-1].min()
-        if vol_condition and high_break and last["close"] > last["ema"]:
-            return "LONG"
-        if vol_condition and low_break and last["close"] < last["ema"]:
-            return "SHORT"
-        return None
+        price = last["c"]
+
+        vol_ok = last["v"] >= last["vol_sma"] * VOLUME_MULTIPLIER
+        high_break = price > df["h"].iloc[-LOOKBACK_BREAK-1:-1].max()
+        low_break = price < df["l"].iloc[-LOOKBACK_BREAK-1:-1].min()
+
+        signal = None
+        if vol_ok and high_break and price > last["ema"]:
+            signal = "LONG"
+        elif vol_ok and low_break and price < last["ema"]:
+            signal = "SHORT"
+
+        # Вихід
+        if symbol in open_positions:
+            pos = open_positions[symbol]
+            if (pos["side"] == "LONG" and price < last["ema"]) or (pos["side"] == "SHORT" and price > last["ema"]):
+                close_position(symbol, "Повернення до EMA")
+            elif signal and signal != pos["side"]:
+                close_position(symbol, "Зворотний сигнал")
+
+        # Вхід
+        if signal and symbol not in open_positions:
+            open_position(symbol, signal, price)
+
     except Exception as e:
         print(f"Error {symbol}: {e}")
-        return None
 
 def main():
-    send_telegram("✅ Бот запущений\nСтратегія: Volume Breakout + EMA50\nБіржа: Gate.io Futures\nБез BTC і ETH")
+    send_telegram("✅ Бот запущений (реальні угоди)\nПлече: 15x\nДепозит: \~$100")
     symbols = get_symbols()
-    print(f"Знайдено {len(symbols)} пар")
+    print(f"Пар: {len(symbols)}")
     while True:
         try:
-            for symbol in symbols:
-                signal = check_symbol(symbol)
-                if signal:
-                    key = f"{symbol}_{signal}"
-                    now = time.time()
-                    if key not in last_signals or now - last_signals[key] > 3600:
-                        last_signals[key] = now
-                        emoji = "🟢" if signal == "LONG" else "🔴"
-                        msg = f"{emoji} <b>{signal}</b>\n{symbol}\nТаймфрейм: {TIMEFRAME}"
-                        send_telegram(msg)
-                        print(msg)
-                time.sleep(0.3)
-            print(f"Цикл завершено. Чекаю {CHECK_INTERVAL} сек...")
+            for s in symbols:
+                check_and_trade(s)
+                time.sleep(0.4)
             time.sleep(CHECK_INTERVAL)
         except Exception as e:
             print("Main error:", e)
