@@ -14,7 +14,7 @@ LOOKBACK_BREAK = 16
 EMA_PERIOD = 50
 CHECK_INTERVAL = 90
 LEVERAGE = 15
-VIRTUAL_DEPOSIT = 100
+POSITION_SIZE_USD = 20  # фіксовано $20 на угоду
 
 exchange = ccxt.gate({
     "apiKey": GATE_API_KEY,
@@ -23,7 +23,7 @@ exchange = ccxt.gate({
     "options": {"defaultType": "swap"}
 })
 
-open_positions = {}  # тільки віртуальні
+open_positions = {}
 
 def send_telegram(text):
     try:
@@ -64,30 +64,51 @@ def check_and_trade(symbol):
         elif vol_ok and low_break and price < last["ema"]:
             signal = "SHORT"
 
-        # Вихід (віртуальний)
+        # Вихід
         if symbol in open_positions:
             pos = open_positions[symbol]
+            close_reason = None
             if (pos["side"] == "LONG" and price < last["ema"]) or (pos["side"] == "SHORT" and price > last["ema"]):
-                pnl = (price - pos["entry"]) / pos["entry"] * 100 * LEVERAGE
-                if pos["side"] == "SHORT":
-                    pnl = -pnl
-                send_telegram(f"⚪ <b>ВИХІД</b>\n{symbol}\nПричина: EMA\nPnL: {pnl:.1f}%")
-                del open_positions[symbol]
+                close_reason = "Повернення до EMA"
             elif signal and signal != pos["side"]:
-                send_telegram(f"⚪ <b>ВИХІД</b>\n{symbol}\nПричина: зворотний сигнал")
+                close_reason = "Зворотний сигнал"
+
+            if close_reason:
+                price_change = (price - pos["entry"]) / pos["entry"]
+                if pos["side"] == "SHORT":
+                    price_change = -price_change
+                pnl_usd = price_change * POSITION_SIZE_USD * LEVERAGE
+                emoji = "🟢" if pnl_usd > 0 else "🔴"
+                send_telegram(
+                    f"{emoji} <b>ВИХІД {pos['side']}</b>\n"
+                    f"{symbol}\n"
+                    f"Вхід: {pos['entry']:.6f}\n"
+                    f"Вихід: {price:.6f}\n"
+                    f"Причина: {close_reason}\n"
+                    f"Результат: <b>{pnl_usd:+.2f} $</b>"
+                )
                 del open_positions[symbol]
 
-        # Вхід (віртуальний)
+        # Вхід
         if signal and symbol not in open_positions:
             open_positions[symbol] = {"side": signal, "entry": price}
             emoji = "🟢" if signal == "LONG" else "🔴"
-            send_telegram(f"{emoji} <b>ВХІД {signal}</b>\n{symbol}\nЦіна: {price}\n(умовна торгівля)")
+            send_telegram(
+                f"{emoji} <b>ВХІД {signal}</b>\n"
+                f"{symbol}\n"
+                f"Ціна: {price:.6f}\n"
+                f"Сума: ${POSITION_SIZE_USD} | Плече: {LEVERAGE}x"
+            )
 
     except Exception as e:
         print(f"Error {symbol}: {e}")
 
 def main():
-    send_telegram("✅ Бот запущений (умовна торгівля)\nПлече: 15x\nДепозит: $100")
+    send_telegram(
+        "✅ Бот запущений (умовна торгівля)\n"
+        f"Сума на угоду: ${POSITION_SIZE_USD}\n"
+        f"Плече: {LEVERAGE}x"
+    )
     symbols = get_symbols()
     print(f"Пар: {len(symbols)}")
     while True:
