@@ -2,7 +2,6 @@ import ccxt
 import time
 import requests
 import pandas as pd
-import math
 
 TELEGRAM_TOKEN = "9213229608:AAGJ45vG6Leqp581qoSUFBRvWTSb3AGbqOo"
 CHAT_ID = "6692671628"
@@ -15,6 +14,7 @@ LOOKBACK_BREAK = 16
 EMA_PERIOD = 50
 CHECK_INTERVAL = 90
 LEVERAGE = 15
+VIRTUAL_DEPOSIT = 100
 
 exchange = ccxt.gate({
     "apiKey": GATE_API_KEY,
@@ -23,7 +23,7 @@ exchange = ccxt.gate({
     "options": {"defaultType": "swap"}
 })
 
-open_positions = {}
+open_positions = {}  # тільки віртуальні
 
 def send_telegram(text):
     try:
@@ -34,65 +34,6 @@ def send_telegram(text):
         )
     except Exception as e:
         print("TG error:", e)
-
-def set_leverage(symbol):
-    try:
-        exchange.set_leverage(LEVERAGE, symbol)
-    except:
-        pass
-
-def get_balance():
-    try:
-        bal = exchange.fetch_balance()
-        return float(bal["USDT"]["free"])
-    except:
-        return 100
-
-def get_min_amount(symbol):
-    try:
-        market = exchange.market(symbol)
-        min_amount = market.get("limits", {}).get("amount", {}).get("min", 1)
-        precision = market.get("precision", {}).get("amount", 1)
-        return max(min_amount or 1, 10 ** -precision if precision else 1)
-    except:
-        return 1
-
-def calc_size(symbol, price):
-    balance = get_balance()
-    notional = min(balance * 0.3 * LEVERAGE, 600)
-    raw_size = notional / price
-    min_size = get_min_amount(symbol)
-    size = max(raw_size, min_size)
-    # Округлення вгору до мінімальної точності
-    precision = exchange.market(symbol).get("precision", {}).get("amount", 0)
-    if precision:
-        factor = 10 ** precision
-        size = math.ceil(size * factor) / factor
-    return round(size, 6)
-
-def open_position(symbol, side, price):
-    try:
-        set_leverage(symbol)
-        size = calc_size(symbol, price)
-        order_side = "buy" if side == "LONG" else "sell"
-        exchange.create_market_order(symbol, order_side, size)
-        open_positions[symbol] = {"side": side, "entry": price, "size": size}
-        emoji = "🟢" if side == "LONG" else "🔴"
-        send_telegram(f"{emoji} <b>ВХІД {side}</b>\n{symbol}\nЦіна: {price}\nРозмір: {size}")
-    except Exception as e:
-        send_telegram(f"❌ Помилка входу {symbol}: {str(e)[:120]}")
-
-def close_position(symbol, reason=""):
-    if symbol not in open_positions:
-        return
-    pos = open_positions[symbol]
-    try:
-        close_side = "sell" if pos["side"] == "LONG" else "buy"
-        exchange.create_market_order(symbol, close_side, pos["size"])
-        send_telegram(f"⚪ <b>ВИХІД</b>\n{symbol}\nПричина: {reason}")
-        del open_positions[symbol]
-    except Exception as e:
-        send_telegram(f"❌ Помилка виходу {symbol}: {str(e)[:120]}")
 
 def get_symbols():
     markets = exchange.load_markets()
@@ -123,28 +64,37 @@ def check_and_trade(symbol):
         elif vol_ok and low_break and price < last["ema"]:
             signal = "SHORT"
 
+        # Вихід (віртуальний)
         if symbol in open_positions:
             pos = open_positions[symbol]
             if (pos["side"] == "LONG" and price < last["ema"]) or (pos["side"] == "SHORT" and price > last["ema"]):
-                close_position(symbol, "Повернення до EMA")
+                pnl = (price - pos["entry"]) / pos["entry"] * 100 * LEVERAGE
+                if pos["side"] == "SHORT":
+                    pnl = -pnl
+                send_telegram(f"⚪ <b>ВИХІД</b>\n{symbol}\nПричина: EMA\nPnL: {pnl:.1f}%")
+                del open_positions[symbol]
             elif signal and signal != pos["side"]:
-                close_position(symbol, "Зворотний сигнал")
+                send_telegram(f"⚪ <b>ВИХІД</b>\n{symbol}\nПричина: зворотний сигнал")
+                del open_positions[symbol]
 
+        # Вхід (віртуальний)
         if signal and symbol not in open_positions:
-            open_position(symbol, signal, price)
+            open_positions[symbol] = {"side": signal, "entry": price}
+            emoji = "🟢" if signal == "LONG" else "🔴"
+            send_telegram(f"{emoji} <b>ВХІД {signal}</b>\n{symbol}\nЦіна: {price}\n(умовна торгівля)")
 
     except Exception as e:
         print(f"Error {symbol}: {e}")
 
 def main():
-    send_telegram("✅ Бот запущений (реальні угоди)\nПлече: 15x")
+    send_telegram("✅ Бот запущений (умовна торгівля)\nПлече: 15x\nДепозит: $100")
     symbols = get_symbols()
     print(f"Пар: {len(symbols)}")
     while True:
         try:
             for s in symbols:
                 check_and_trade(s)
-                time.sleep(0.5)
+                time.sleep(0.4)
             time.sleep(CHECK_INTERVAL)
         except Exception as e:
             print("Main error:", e)
